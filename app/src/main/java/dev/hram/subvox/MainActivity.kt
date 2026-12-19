@@ -30,6 +30,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var focusButton: Button
     private lateinit var remoteButton: Button
     private lateinit var speaker: RhVoiceSpeaker
+    private lateinit var profile: AlgorithmProfile
     private var readerReady = false
     private var started = false
     private var cameraMessage = ""
@@ -53,9 +54,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         buildScreen()
+        profile = AlgorithmProfile.load(this, prefs.getString("profile", null) ?: AlgorithmProfile.DEFAULT_ID)
         lens = Lens.parse(prefs.getString("lens", null)) ?: Lens.BACK
         loadRegion()
-        camera = CameraSession(this, { cameraMessage = it; refresh() }, {
+        camera = CameraSession(this, profile, { cameraMessage = it; refresh() }, {
             val first = preview.frame == null
             preview.frame = it
             if (first) refresh()
@@ -138,7 +140,7 @@ class MainActivity : ComponentActivity() {
             check(canStart()) { speaker.state.message ?: "Для запуска нужны кадр камеры и область субтитров" }
             if (camera.run == null) {
                 speechError = null
-                camera.run = CameraSession.Run(checkNotNull(region))
+                camera.run = CameraSession.Run(checkNotNull(region), SubtitleGate(profile))
             }
         } else {
             camera.run = null
@@ -173,6 +175,7 @@ class MainActivity : ComponentActivity() {
         .put("lens", lens.id).put("lenses", org.json.JSONArray(camera.lenses.map { it.id }))
         .put("hasTorch", camera.hasTorch).put("torch", camera.torchEnabled).put("focus", camera.focusStatus)
         .put("region", region?.json() ?: JSONObject.NULL)
+        .put("profile", profile.json())
         .put("message", status.text.toString())
 
     internal fun jpeg() = camera.jpeg()

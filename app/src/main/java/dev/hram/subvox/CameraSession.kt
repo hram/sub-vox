@@ -21,12 +21,13 @@ import org.json.JSONObject
 
 internal class CameraSession(
     private val activity: MainActivity,
+    private val profile: AlgorithmProfile,
     private val onState: (String) -> Unit,
     private val onFrame: (Bitmap) -> Unit,
     private val onText: (Run, String) -> Unit,
     private val onReader: (Boolean, String?) -> Unit,
 ) {
-    class Run(val region: Region) { val gate = SubtitleGate() }
+    class Run(val region: Region, val gate: SubtitleGate)
     private class Frame(val generation: Int, val bitmap: Bitmap) {
         val jpeg by lazy { bitmap.toPreviewJpeg() }
     }
@@ -37,7 +38,7 @@ internal class CameraSession(
     private val readerWorker = Executors.newSingleThreadExecutor()
     private val framePending = AtomicBoolean()
     private val readerBusy = AtomicBoolean()
-    private val reader = SubtitleReader(activity)
+    private val reader = SubtitleReader(activity, profile)
     private val focus = FocusController(main, ui)
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
@@ -86,7 +87,7 @@ internal class CameraSession(
                     .setTargetRotation(rotation)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setResolutionSelector(ResolutionSelector.Builder()
-                        .setResolutionStrategy(ResolutionStrategy(Size(1280, 960),
+                        .setResolutionStrategy(ResolutionStrategy(Size(profile.camera.analysisWidth, profile.camera.analysisHeight),
                             ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
                         .build())
                 focus.configure(builder)
@@ -114,7 +115,7 @@ internal class CameraSession(
                 val now = SystemClock.elapsedRealtime()
                 if (epoch != generation || now < nextFrame) return@setAnalyzer
                 // Keep the cadence through normal camera jitter without scheduling catch-up frames.
-                nextFrame = maxOf(nextFrame + 50, now + 25)
+                nextFrame = maxOf(nextFrame + profile.camera.frameIntervalMs, now + profile.camera.minFrameIntervalMs)
                 val frame = Frame(epoch, uprightBitmap(image))
                 if (epoch != generation) return@setAnalyzer
                 lastFrame = frame
@@ -124,7 +125,7 @@ internal class CameraSession(
                 }
                 val current = run
                 if (current != null && now >= nextRead && readerBusy.compareAndSet(false, true)) {
-                    nextRead = now + 320
+                    nextRead = now + profile.camera.readIntervalMs
                     readerWorker.execute { read(frame, current) }
                 }
             } catch (e: Exception) {

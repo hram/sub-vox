@@ -8,85 +8,84 @@ import android.graphics.Paint
 import android.graphics.Rect
 import com.googlecode.tesseract.android.TessBaseAPI
 import java.io.File
-import kotlin.math.roundToInt
 
 /** All native OCR calls run on the OCR worker. */
-internal class SubtitleReader(context: Context) : AutoCloseable {
-    private data class Reading(val text: String, val confidence: Int, val letterCount: Int) {
-        val score get() = confidence + minOf(letterCount, 40) / 2
-        val strong get() = confidence >= 85 && letterCount >= 6
-    }
-    private val context = context.applicationContext
-    private var engine: TessBaseAPI? = null
+internal class SubtitleReader(context: Context, profile: AlgorithmProfile) : AutoCloseable {
+    private val core = SubtitleOcr(profile, AndroidOcrEngine(context.applicationContext))
 
-    fun prepare() {
-        if (engine != null) return
-        val directory = File(context.noBackupFilesDir, "ocr-v1")
-        val data = File(directory, "tessdata/rus.traineddata")
-        if (!data.isFile) {
-            check(data.parentFile!!.isDirectory || data.parentFile!!.mkdirs())
-            val temporary = File(data.parentFile, "rus.tmp")
-            context.assets.open("tessdata/rus.traineddata").use { source ->
-                temporary.outputStream().use { source.copyTo(it) }
+    fun prepare() = core.prepare()
+
+    fun read(frame: Bitmap, region: Region): String = core.read(BitmapPixelSource(frame), region)
+
+    override fun close() = core.close()
+
+    private class BitmapPixelSource(private val frame: Bitmap) : PixelSource {
+        override val width get() = frame.width
+        override val height get() = frame.height
+        override fun regionPixels(left: Int, top: Int, width: Int, height: Int): IntArray {
+            val pixels = IntArray(width * height)
+            frame.getPixels(pixels, 0, width, left, top, width, height)
+            return pixels
+        }
+    }
+
+    private class AndroidOcrEngine(private val context: Context) : OcrEngine {
+        private var api: TessBaseAPI? = null
+
+        override fun prepare(profile: AlgorithmProfile) {
+            if (api != null) return
+            val settings = profile.ocr
+            val directory = File(context.noBackupFilesDir, "ocr-v1")
+            val data = File(directory, "tessdata/${settings.language}.traineddata")
+            if (!data.isFile) {
+                check(data.parentFile!!.isDirectory || data.parentFile!!.mkdirs())
+                val temporary = File(data.parentFile, "${settings.language}.tmp")
+                context.assets.open("tessdata/${settings.language}.traineddata").use { source ->
+                    temporary.outputStream().use { source.copyTo(it) }
+                }
+                check(temporary.renameTo(data))
             }
-            check(temporary.renameTo(data))
+            val engine = TessBaseAPI()
+            try {
+                check(engine.init(directory.absolutePath, settings.language)) { "Не удалось загрузить модель ${settings.language} OCR" }
+                engine.setPageSegMode(pageSegMode(settings.pageSegMode))
+                api = engine
+            } catch (failure: Exception) {
+                engine.recycle()
+                throw failure
+            }
         }
-        val api = TessBaseAPI()
-        try {
-            check(api.init(directory.absolutePath, "rus")) { "Не удалось загрузить модель русского OCR" }
-            api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK)
-            engine = api
-        } catch (failure: Exception) {
-            api.recycle()
-            throw failure
-        }
-    }
 
-    fun read(frame: Bitmap, region: Region): String {
-        val api = checkNotNull(engine)
-        val rect = region.pixels(frame.width, frame.height)
-        val mask = SubtitleMask(frame, rect)
-        var best: Reading? = null
-        for (threshold in intArrayOf(160, 205, 145)) {
-            val image = mask.at(threshold) ?: continue
-            val result = try {
-                recognize(api, image, Rect(0, 0, image.width, image.height))
+        override fun recognize(image: PixelFrame, targetWidth: Int, targetHeight: Int, padding: Int): OcrText {
+            val engine = checkNotNull(api)
+            val source = Bitmap.createBitmap(image.pixels, image.width, image.height, Bitmap.Config.ARGB_8888)
+            val padded = Bitmap.createBitmap(targetWidth + padding * 2, targetHeight + padding * 2, Bitmap.Config.ARGB_8888)
+            return try {
+                Canvas(padded).apply {
+                    drawColor(Color.WHITE)
+                    drawBitmap(source, Rect(0, 0, image.width, image.height),
+                        Rect(padding, padding, padding + targetWidth, padding + targetHeight), Paint(Paint.FILTER_BITMAP_FLAG))
+                }
+                engine.setImage(padded)
+                OcrText(engine.utF8Text.orEmpty(), engine.meanConfidence())
             } finally {
-                image.recycle()
+                engine.clear()
+                padded.recycle()
+                source.recycle()
             }
-            if (result != null && result.score > (best?.score ?: 0)) best = result
-            if (best?.strong == true) return best.text
         }
-        val raw = recognize(api, frame, rect)
-        if (raw != null && raw.score > (best?.score ?: 0)) best = raw
-        return best?.text.orEmpty()
-    }
 
-    private fun recognize(api: TessBaseAPI, bitmap: Bitmap, rect: Rect): Reading? {
-        val scale = (2400f / rect.width()).coerceAtMost(2f)
-        val width = (rect.width() * scale).roundToInt().coerceAtLeast(1)
-        val height = (rect.height() * scale).roundToInt().coerceAtLeast(1)
-        val padded = Bitmap.createBitmap(width + 24, height + 24, Bitmap.Config.ARGB_8888)
-        return try {
-            Canvas(padded).apply {
-                drawColor(Color.WHITE)
-                drawBitmap(bitmap, rect, Rect(12, 12, 12 + width, 12 + height), Paint(Paint.FILTER_BITMAP_FLAG))
-            }
-            api.setImage(padded)
-            val text = api.utF8Text.orEmpty().replace(Regex("\\s+"), " ").trim().trimStart {
-                !it.isLetterOrDigit() && it !in "—–-«\""
-            }.take(400)
-            val letters = text.count { it in 'А'..'я' || it == 'Ё' || it == 'ё' }
-            if (letters >= 2) Reading(text, api.meanConfidence(), letters) else null
-        } finally {
-            api.clear()
-            padded.recycle()
+        override fun close() {
+            api?.recycle()
+            api = null
         }
-    }
 
-    override fun close() {
-        engine?.recycle()
-        engine = null
+        private fun pageSegMode(name: String): Int = when (name) {
+            "single_block" -> TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK
+            "single_line" -> TessBaseAPI.PageSegMode.PSM_SINGLE_LINE
+            "single_word" -> TessBaseAPI.PageSegMode.PSM_SINGLE_WORD
+            "sparse_text" -> TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
+            else -> error("Неизвестный pageSegMode: $name")
+        }
     }
 }
-

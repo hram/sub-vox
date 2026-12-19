@@ -1,52 +1,104 @@
 package dev.hram.subvox
 
-import android.graphics.Bitmap
-import android.graphics.Rect
+import kotlin.math.roundToInt
 
-/** Separate light glyph interiors from the black outline and from large bright areas. */
-internal class SubtitleMask(frame: Bitmap, rect: Rect) {
-    val width = rect.width()
-    val height = rect.height()
-    private val luma = ByteArray(width * height)
-    private val pending = BooleanArray(luma.size)
-    private val component = IntArray(luma.size)
-    private val output = IntArray(luma.size)
-    private val maxGlyph = (frame.height * 0.04).toInt().coerceIn(12, 72)
+/**
+ * Extracts subtitle glyphs with hysteresis thresholding:
+ * bright cores seed components, then grow through connected pixels above the low threshold.
+ * This keeps glyph anti-aliasing while rejecting large background areas and coloured fills.
+ */
+internal class SubtitleMask(
+    frameHeight: Int,
+    val width: Int,
+    val height: Int,
+    regionPixels: IntArray,
+    profile: AlgorithmProfile,
+) {
+    private class Piece(
+        val pixels: IntArray,
+        val size: Int,
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+    ) {
+        fun contains(other: Piece) =
+            left <= other.left && top <= other.top && right >= other.right && bottom >= other.bottom && size > other.size
+    }
+
+    private val brightness = ByteArray(width * height)
+    private val candidate = BooleanArray(brightness.size)
+    private val seed = BooleanArray(brightness.size)
+    private val visited = BooleanArray(brightness.size)
+    private val component = IntArray(brightness.size)
+    private val output = IntArray(brightness.size)
+    private val settings = profile.mask
+    private val maxGlyph = (frameHeight * settings.maxGlyphRatio).toInt()
+        .coerceIn(settings.maxGlyphMin, settings.maxGlyphMax)
+    private val maxGlyphWidth = maxGlyph * settings.maxWidthFactor
 
     init {
-        frame.getPixels(output, 0, width, rect.left, rect.top, width, height)
-        for (i in output.indices) {
-            val color = output[i]
+        require(regionPixels.size == width * height) { "Размер области не совпадает с пикселями кадра" }
+        for (i in brightness.indices) {
+            val color = regionPixels[i]
             val red = color shr 16 and 255
             val green = color shr 8 and 255
             val blue = color and 255
-            luma[i] = ((77 * red + 150 * green + 29 * blue + 128) shr 8).toByte()
+            val value = if (settings.channel == "max") {
+                maxOf(red, green, blue)
+            } else {
+                (77 * red + 150 * green + 29 * blue + 128) shr 8
+            }
+            brightness[i] = value.toByte()
+            candidate[i] = value >= settings.lowThreshold
+            seed[i] = value >= settings.highThreshold
         }
     }
 
-    fun at(threshold: Int): Bitmap? {
-        for (i in luma.indices) pending[i] = (luma[i].toInt() and 255) >= threshold
+    fun build(): PixelFrame? {
+        val pieces = ArrayList<Piece>()
+        for (start in candidate.indices) {
+            if (seed[start] && !visited[start]) collect(start)?.let(pieces::add)
+        }
+        if (pieces.isEmpty()) return null
+        pieces.sortByDescending { it.size }
+        val kept = ArrayList<Piece>()
+        for (piece in pieces) {
+            if (kept.any { it.contains(piece) }) continue
+            kept.add(piece)
+        }
+        val ink = kept.sumOf { it.size }
+        if (ink < settings.minInkPixels) return null
         output.fill(-1)
-        var ink = 0
-        for (i in pending.indices) {
-            if (pending[i]) ink += glyph(i)
+        val range = (255 - settings.lowThreshold).coerceAtLeast(1).toDouble()
+        for (piece in kept) {
+            val solid = piece.bottom - piece.top + 1 <= settings.smallComponentHeight
+            for (index in piece.pixels) {
+                val gray = if (solid) 0 else {
+                    val level = brightness[index].toInt() and 255
+                    val value = 255 - (level - settings.lowThreshold) * 255.0 / range
+                    value.roundToInt().coerceIn(0, 255)
+                }
+                output[index] = (0xff shl 24) or (gray shl 16) or (gray shl 8) or gray
+            }
         }
-        return if (ink >= 12) Bitmap.createBitmap(output, width, height, Bitmap.Config.ARGB_8888) else null
+        return PixelFrame(width, height, output.copyOf())
     }
 
-    private fun glyph(start: Int): Int {
+    private fun collect(start: Int): Piece? {
         var left = start % width
         var right = left
         var top = start / width
         var bottom = top
         var size = 0
         fun enqueue(index: Int) {
-            if (pending[index]) {
-                pending[index] = false
+            if (candidate[index] && !visited[index]) {
+                visited[index] = true
                 component[size++] = index
             }
         }
-        enqueue(start)
+        visited[start] = true
+        component[size++] = start
         var next = 0
         while (next < size) {
             val index = component[next++]
@@ -61,10 +113,9 @@ internal class SubtitleMask(frame: Bitmap, rect: Rect) {
             if (y > 0) enqueue(index - width)
             if (y < height - 1) enqueue(index + width)
         }
-        if (size < 2 || bottom - top >= maxGlyph || (right - left) * 5 >= maxGlyph * 8 ||
+        if (size < settings.minComponentPixels || bottom - top >= maxGlyph || right - left >= maxGlyphWidth ||
             left == 0 || top == 0 || right == width - 1 || bottom == height - 1
-        ) return 0
-        repeat(size) { output[component[it]] = 0xff000000.toInt() }
-        return size
+        ) return null
+        return Piece(component.copyOf(size), size, left, top, right, bottom)
     }
 }

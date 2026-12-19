@@ -31,5 +31,11 @@ dependencies {
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20231013")
+}
+
+tasks.withType<Test>().configureEach {
+    systemProperty("subvox.projectDir", project.projectDir.absolutePath)
 }
 

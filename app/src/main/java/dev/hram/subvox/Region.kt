@@ -1,9 +1,13 @@
 package dev.hram.subvox
 
-import android.graphics.Rect
 import org.json.JSONObject
 import kotlin.math.ceil
 import kotlin.math.floor
+
+internal data class PixelRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val width get() = right - left
+    val height get() = bottom - top
+}
 
 internal data class Region(val x: Double, val y: Double, val w: Double, val h: Double) {
     init {
@@ -11,7 +15,7 @@ internal data class Region(val x: Double, val y: Double, val w: Double, val h: D
             && x + w <= 1.0 && y + h <= 1.0) { "Некорректная область субтитров" }
     }
 
-    fun pixels(width: Int, height: Int) = Rect(
+    fun pixels(width: Int, height: Int) = PixelRect(
         floor(x * width).toInt(), floor(y * height).toInt(),
         ceil((x + w) * width).toInt().coerceAtMost(width),
         ceil((y + h) * height).toInt().coerceAtMost(height)

@@ -1,0 +1,39 @@
+{
+  "id": "gta6",
+  "title": "GTA 6",
+  "description": "Русские субтитры GTA 6: светлый или выделенный цветом текст с тёмной обводкой на произвольном фоне.",
+  "ocr": {
+    "language": "rus",
+    "pageSegMode": "single_block",
+    "scaleWidth": 2400,
+    "maxScale": 2.0,
+    "padding": 24,
+    "maxCharacters": 400
+  },
+  "mask": {
+    "maxGlyphRatio": 0.04,
+    "maxGlyphMin": 12,
+    "maxGlyphMax": 72,
+    "maxWidthFactor": 1.6,
+    "channel": "max",
+    "highThreshold": 185,
+    "lowThreshold": 125,
+    "smallComponentHeight": 6,
+    "minComponentPixels": 2,
+    "minInkPixels": 12
+  },
+  "gate": {
+    "consecutiveReadings": 2,
+    "blankFramesToReset": 3,
+    "minFuzzyLength": 12,
+    "editDistanceDivisor": 12,
+    "maxEditDistance": 3
+  },
+  "camera": {
+    "analysisWidth": 1280,
+    "analysisHeight": 960,
+    "frameIntervalMs": 50,
+    "minFrameIntervalMs": 25,
+    "readIntervalMs": 320
+  }
+}
