@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SubVox · Настройка</title>
+<style>
+:root { color-scheme: dark; --bg:#11151b; --panel:#191f26; --ink:#f2f6ec; --muted:#a9b5bd; --line:#303b46; --lime:#c7fa67; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,sans-serif; }
+main { width:min(1250px,100%); margin:auto; padding:clamp(16px,4vw,48px); }
+header { display:flex; align-items:baseline; gap:16px; border-bottom:1px solid var(--line); margin-bottom:22px; padding-bottom:12px; }
+h1 { margin:0; font-size:clamp(24px,4vw,34px); letter-spacing:-.04em; }
+#connection { color:var(--muted); font-size:.9rem; }
+.layout { display:grid; gap:20px; align-items:start; }
+@media (min-width:780px) { .layout { grid-template-columns:minmax(0,1fr) 250px; } }
+.viewer { position:relative; overflow:hidden; background:#0a0d11; border:1px solid var(--line); border-radius:12px; }
+.viewer:has(img[hidden]) { min-height: min(45vw,320px); display:grid; place-items:center; }
+img { display:block; width:100%; height:auto; user-select:none; }
+[hidden] { display:none !important; }
+#overlay { position:absolute; inset:0; touch-action:none; cursor:crosshair; }
+#area { position:absolute; border:2px solid var(--lime); box-shadow:0 0 0 100vmax #05080b66; pointer-events:none; }
+aside { background:var(--panel); padding:16px; border:1px solid var(--line); border-radius:12px; }
+p { margin:0 0 14px; }
+#status, #placeholder { color:var(--muted); }
+#problem { color:#ffb1a3; margin-top:12px; min-height:1.5em; }
+button { width:100%; min-height:44px; margin-top:8px; border:1px solid var(--line); border-radius:8px; background:#252e38; color:var(--ink); font:inherit; font-weight:650; cursor:pointer; transition:filter 160ms; }
+#reading { background:var(--lime); border-color:var(--lime); color:#17220d; }
+button:disabled { opacity:.45; cursor:default; }
+button:hover:not(:disabled) { filter:brightness(1.13); }
+button:focus-visible { outline:2px solid var(--ink); outline-offset:3px; }
+label { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; margin:12px 0; }
+select { max-width:100%; min-height:36px; border:1px solid var(--line); border-radius:6px; background:#252e38; color:var(--ink); font:inherit; }
+</style>
+</head>
+<body>
+<main>
+<header><h1>SubVox</h1><span id="connection" role="status">Подключение к телефону…</span></header>
+<div class="layout">
+  <div class="viewer">
+    <img id="frame" alt="Кадр камеры телефона" hidden draggable="false">
+    <div id="overlay" hidden><div id="area" hidden></div></div>
+    <p id="placeholder">Ожидание кадра камеры</p>
+  </div>
+  <aside>
+    <p>Обведите субтитры на кадре, чтобы выбрать область распознавания.</p>
+    <p id="status" role="status"></p>
+    <button id="reading" disabled>Начать озвучку</button>
+    <button id="focus" disabled>Навести фокус</button>
+    <button id="lock" hidden>Зафиксировать фокус</button>
+    <button id="torch" hidden>Включить фонарик</button>
+    <label id="lensField" hidden>Камера
+      <select id="lens"><option value="back">Задняя</option><option value="front">Передняя</option></select>
+    </label>
+    <p id="problem" role="alert"></p>
+  </aside>
+</div>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const frame = byId('frame');
+const overlay = byId('overlay');
+const area = byId('area');
+const reading = byId('reading');
+const focus = byId('focus');
+const lock = byId('lock');
+const torch = byId('torch');
+const lens = byId('lens');
+const token = location.hash.slice(1);
+let state = {};
+let anchor = null;
+let pendingRegion = null;
+let activeRequest = false;
+let frameUrl = null;
+let stateVersion = 0;
+
+async function request(path, data) {
+  const options = {headers: {Authorization: 'Bearer ' + token}, cache: 'no-store', signal: AbortSignal.timeout(4500)};
+  if (data !== undefined) {
+    options.method = 'POST';
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(data);
+  }
+  const response = await fetch(path, options);
+  if (!response.ok) {
+    if (response.status === 401) throw new Error('Откройте свежую ссылку из приложения.');
+    if (response.status === 503) throw new Error('Камера пока недоступна.');
+    const failure = await response.json();
+    throw new Error(failure.focus?.message || failure.message || failure.error || 'Команда не выполнена.');
+  }
+  return response;
+}
+function draw(rect) {
+  area.hidden = !rect;
+  if (!rect) return;
+  for (const [property, value] of Object.entries({left:rect.x, top:rect.y, width:rect.w, height:rect.h})) {
+    area.style[property] = (value * 100) + '%';
+  }
+}
+function render() {
+  byId('status').textContent = state.speechMessage || state.message || '';
+  reading.textContent = state.reading ? 'Остановить' : 'Начать озвучку';
+  reading.disabled = activeRequest || !(state.reading || state.canStart);
+  focus.disabled = activeRequest || !state.cameraReady;
+  lock.hidden = !state.focus?.manualLock;
+  lock.disabled = focus.disabled;
+  torch.hidden = !state.hasTorch;
+  torch.disabled = focus.disabled;
+  torch.textContent = state.torch ? 'Выключить фонарик' : 'Включить фонарик';
+  byId('lensField').hidden = (state.lenses?.length || 0) < 2;
+  lens.disabled = activeRequest || !state.cameraReady;
+  if (state.lens) lens.value = state.lens;
+  if (!anchor) draw(pendingRegion || state.region);
+}
+async function command(path, data) {
+  if (activeRequest) return;
+  stateVersion++;
+  activeRequest = true;
+  byId('problem').textContent = '';
+  render();
+  try {
+    const response = await request(path, data);
+    const result = await response.json();
+    if (typeof result.reading === 'boolean') state = result;
+    else if (result.message) byId('problem').textContent = result.message;
+  } catch (error) {
+    byId('problem').textContent = error.message;
+  } finally {
+    pendingRegion = null;
+    activeRequest = false;
+    stateVersion++;
+    render();
+  }
+}
+function clamp(x) { return Math.min(1, Math.max(0, x)); }
+function point(event) {
+  const bounds = overlay.getBoundingClientRect();
+  return {x:clamp((event.clientX-bounds.left)/bounds.width), y:clamp((event.clientY-bounds.top)/bounds.height)};
+}
+function rectangle(current) {
+  const x = Math.min(anchor.x, current.x);
+  const y = Math.min(anchor.y, current.y);
+  return {x,y,w:Math.max(anchor.x,current.x)-x,h:Math.max(anchor.y,current.y)-y};
+}
+overlay.addEventListener('pointerdown', event => {
+  if (!event.isPrimary || event.button !== 0 || activeRequest || !state.cameraReady) return;
+  overlay.setPointerCapture(event.pointerId);
+  anchor = point(event);
+});
+overlay.addEventListener('pointermove', event => {
+  if (event.isPrimary && anchor) draw(rectangle(point(event)));
+});
+overlay.addEventListener('pointerup', event => {
+  if (!event.isPrimary || !anchor) return;
+  const rect = rectangle(point(event));
+  anchor = null;
+  if (rect.w >= .02 && rect.h >= .02) {
+    pendingRegion = rect;
+    command('/api/region', rect);
+  } else render();
+});
+overlay.addEventListener('pointercancel', () => { anchor = null; render(); });
+reading.addEventListener('click', () => command('/api/reading', {active:!state.reading}));
+focus.addEventListener('click', () => command('/api/focus', {}));
+lock.addEventListener('click', () => command('/api/focus', {lock:true}));
+torch.addEventListener('click', () => command('/api/torch', {enabled:!state.torch}));
+lens.addEventListener('change', () => command('/api/lens', {lens:lens.value}));
+
+async function poll() {
+  try {
+    const version = stateVersion;
+    const updated = await (await request('/api/state')).json();
+    if (version === stateVersion && !activeRequest) state = updated;
+    byId('connection').textContent = 'Телефон подключён';
+  } catch (error) {
+    state = {};
+    byId('connection').textContent = error.message;
+  } finally {
+    render();
+    setTimeout(poll, 450);
+  }
+}
+async function pollPreview() {
+  const started = performance.now();
+  try {
+    if (state.cameraReady && !document.hidden) {
+      const version = stateVersion;
+      const blob = await (await request('/api/preview')).blob();
+      if (version !== stateVersion || !state.cameraReady) return;
+      const next = URL.createObjectURL(blob);
+      const old = frameUrl;
+      frameUrl = next;
+      frame.src = next;
+      frame.hidden = false;
+      overlay.hidden = false;
+      byId('placeholder').hidden = true;
+      if (old) URL.revokeObjectURL(old);
+    } else if (!state.cameraReady) {
+      frame.hidden = true;
+      overlay.hidden = true;
+      byId('placeholder').hidden = false;
+    }
+  } catch {
+    // Drop a missed preview frame. Connection status is tracked separately.
+  } finally {
+    setTimeout(pollPreview, Math.max(12, 125 - (performance.now() - started)));
+  }
+}
+if (token) {
+  poll();
+  pollPreview();
+}
+else byId('connection').textContent = 'Откройте ссылку из приложения.';
+</script>
+</body>
+</html>
+
