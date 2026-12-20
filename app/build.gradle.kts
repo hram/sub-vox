@@ -39,3 +39,16 @@ tasks.withType<Test>().configureEach {
     systemProperty("subvox.projectDir", project.projectDir.absolutePath)
 }
 
+tasks.register<JavaExec>("videoOcrCli") {
+    dependsOn("compileDebugKotlin", "compileDebugUnitTestKotlin", "compileDebugJavaWithJavac", "compileDebugUnitTestJavaWithJavac")
+    classpath = files(
+        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
+        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        layout.buildDirectory.dir("intermediates/javac/debug/classes"),
+        layout.buildDirectory.dir("intermediates/javac/debugUnitTest/classes"),
+        configurations.getByName("debugUnitTestRuntimeClasspath"),
+    )
+    mainClass.set("dev.hram.subvox.VideoOcrCliKt")
+    systemProperty("subvox.projectDir", project.projectDir.absolutePath)
+}
+

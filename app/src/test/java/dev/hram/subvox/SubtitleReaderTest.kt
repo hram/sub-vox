@@ -1,7 +1,6 @@
 package dev.hram.subvox
 
 import java.io.File
-import kotlin.math.roundToInt
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -233,6 +232,62 @@ class SubtitleReaderTest {
     @Test
     fun readsGta6KitchenDialogSubtitleRegressionCrop() = assertRegressionCrop(regressionCrops[18])
 
+    @Test
+    fun detectsSubtitleLayoutsAcrossGta6Frames() {
+        val cases = listOf(
+            0 to SubtitleLayoutKind.DIALOGUE_WITH_OBJECTIVE,
+            1 to SubtitleLayoutKind.SINGLE_LINE,
+            2 to SubtitleLayoutKind.ONE_PHRASE,
+            3 to SubtitleLayoutKind.ONE_PHRASE,
+            4 to SubtitleLayoutKind.ONE_PHRASE,
+            5 to SubtitleLayoutKind.DIALOGUE_WITH_OBJECTIVE,
+            6 to SubtitleLayoutKind.DIALOGUE_WITH_OBJECTIVE,
+            7 to SubtitleLayoutKind.SINGLE_LINE,
+            8 to SubtitleLayoutKind.DIALOGUE_WITH_OBJECTIVE,
+            9 to SubtitleLayoutKind.SINGLE_LINE,
+            10 to SubtitleLayoutKind.DIALOGUE_WITH_OBJECTIVE,
+            11 to SubtitleLayoutKind.SINGLE_LINE,
+            12 to SubtitleLayoutKind.SINGLE_LINE,
+            13 to SubtitleLayoutKind.SINGLE_LINE,
+            14 to SubtitleLayoutKind.SINGLE_LINE,
+            15 to SubtitleLayoutKind.DIALOGUE_WITH_OBJECTIVE,
+            16 to SubtitleLayoutKind.DIALOGUE_WITH_OBJECTIVE,
+            17 to SubtitleLayoutKind.DIALOGUE_WITH_OBJECTIVE,
+            18 to SubtitleLayoutKind.TWO_SPEAKERS,
+        )
+        for ((index, expected) in cases) {
+            val layout = layoutForCrop(regressionCrops[index])
+            val description = "${regressionCrops[index].asset}: kind=${layout.kind} lines=" +
+                layout.lines.joinToString { "y=${it.top}..${it.bottom} h=${it.height} color=${"%.2f".format(it.coloredPrefixFraction)} obj=${it.objective}" }
+            assertEquals(description, expected, layout.kind)
+            assertTrue(description, layout.hasText)
+            if (expected == SubtitleLayoutKind.DIALOGUE_WITH_OBJECTIVE) {
+                assertTrue(description, layout.lines.last().objective)
+                assertTrue(description, layout.lines.dropLast(1).none { it.objective })
+            }
+        }
+    }
+
+    @Test
+    fun detectsAbsentTextWithoutRunningOcr() {
+        val blank = TestImages.Image(981, 137, IntArray(981 * 137) { 0xff101010.toInt() })
+        val layout = SubtitleLayoutAnalyzer(profile).analyze(ImageSource(blank), Region(0.0, 0.0, 1.0, 1.0))
+        assertEquals(SubtitleLayoutKind.NONE, layout.kind)
+        assertTrue(!layout.hasText)
+    }
+
+    private fun layoutForCrop(crop: RegressionCrop): SubtitleLayout {
+        val image = loadImage(crop.asset)
+        val source = CropSource(crop.frameWidth, crop.frameHeight, image, crop.left, crop.top)
+        val region = Region(
+            (crop.left + 0.25) / crop.frameWidth,
+            (crop.top + 0.25) / crop.frameHeight,
+            (image.width - 0.5) / crop.frameWidth,
+            (image.height - 0.5) / crop.frameHeight,
+        )
+        return SubtitleLayoutAnalyzer(profile).analyze(source, region)
+    }
+
     private fun assertRegressionCrop(crop: RegressionCrop) {
         val image = loadImage(crop.asset)
         val source = CropSource(crop.frameWidth, crop.frameHeight, image, crop.left, crop.top)
@@ -330,57 +385,4 @@ class SubtitleReaderTest {
         }
     }
 
-    private class TesseractCliEngine(private val tessdataDir: String) : OcrEngine {
-        private var language = "rus"
-        private var pageSegMode = "6"
-
-        override fun prepare(profile: AlgorithmProfile) {
-            language = profile.ocr.language
-            pageSegMode = when (profile.ocr.pageSegMode) {
-                "single_block" -> "6"
-                "single_line" -> "7"
-                "single_word" -> "8"
-                "sparse_text" -> "11"
-                else -> error("Неизвестный pageSegMode: ${profile.ocr.pageSegMode}")
-            }
-            check(File(tessdataDir, "$language.traineddata").isFile) { "Нет модели $language в $tessdataDir" }
-        }
-
-        override fun recognize(image: PixelFrame, targetWidth: Int, targetHeight: Int, padding: Int): OcrText {
-            val file = File.createTempFile("subvox-ocr-", ".bmp")
-            try {
-                TestImages.writePaddedBmp(image.width, image.height, image.pixels, targetWidth, targetHeight, padding, file)
-                val process = ProcessBuilder(
-                    "tesseract", file.absolutePath, "stdout",
-                    "-l", language, "--psm", pageSegMode, "--tessdata-dir", tessdataDir,
-                    "-c", "tessedit_create_tsv=1",
-                ).start()
-                val output = process.inputStream.bufferedReader().use { it.readText() }
-                process.errorStream.bufferedReader().use { it.readText() }
-                check(process.waitFor() == 0) { "tesseract завершился с ошибкой" }
-                return parseTsv(output)
-            } finally {
-                file.delete()
-            }
-        }
-
-        private fun parseTsv(output: String): OcrText {
-            val words = ArrayList<String>()
-            val confidences = ArrayList<Double>()
-            output.lineSequence().drop(1).forEach { line ->
-                val parts = line.split('\t')
-                if (parts.size >= 12) {
-                    val word = parts[11].trim()
-                    if (word.isNotEmpty()) {
-                        words.add(word)
-                        parts[10].toDoubleOrNull()?.let { confidences.add(it) }
-                    }
-                }
-            }
-            val confidence = if (confidences.isEmpty()) 0 else confidences.average().roundToInt()
-            return OcrText(words.joinToString(" "), confidence)
-        }
-
-        override fun close() = Unit
-    }
 }

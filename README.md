@@ -42,5 +42,26 @@ MCP использует Streamable HTTP на `http://<адрес-телефон
 
 Регрессионные тесты OCR и профиля запускаются на JVM командой `:app:testDebugUnitTest` — эмулятор для них не нужен. Для них требуется установленный в `PATH` `tesseract`; модель `rus.traineddata` берётся из `app/src/main/assets/tessdata`. `connectedDebugAndroidTest` нужен только для instrumentation-тестов озвучки.
 
+Детектор строк и трекер области можно прогнать отдельно на видео без Tesseract. `SUBVOX_REGION` задаёт стартовую область в долях кадра, а время — в секундах от начала видео:
+
+```sh
+SUBVOX_LAYOUT_ONLY=1 SUBVOX_VIDEO=/path/to/video.mp4 \
+SUBVOX_RAW_OUT=/tmp/subvox-layout.jsonl SUBVOX_FFMPEG=/path/to/ffmpeg \
+SUBVOX_REGION=0.0,0.82,0.65,0.10 SUBVOX_FPS=4 \
+SUBVOX_VIDEO_START=4800 SUBVOX_VIDEO_END=5220 ./gradlew :app:videoOcrCli
+```
+
+Для каждого кадра JSONL содержит число подтверждённых строк, их границы в пикселях и накопленную область. Первая детекция на новой высоте подтверждается другим кадром. При пропадании текста строки исчезают из результата, а накопленная область сохраняется.
+
+Чтобы соединить адаптивную область, построчный OCR и склейку реплик, запустите:
+
+```sh
+SUBVOX_VIDEO_START=4800 SUBVOX_VIDEO_END=5220 python3 tools/recognize_video.py /path/to/video.mp4 \
+  --adaptive --region 0.0,0.82,0.65,0.10 --fps 4 --min-confidence 55 \
+  --keep-raw --output-dir /tmp/subvox-transcript
+```
+
+В режиме `--adaptive` по кадрам сохраняются координаты строк, распознанный текст и уверенность OCR. Склейка собирает текст и SRT, сохраняя независимые строки разных говорящих и команды игры.
+
 Из `mobile-ledger` адаптированы координаты фокуса, контроллер фокусировки, выбор камеры и структура консоли с MCP. Камера передаёт кадры в предпросмотр телефона напрямую через CameraX, OCR идёт в отдельном потоке, а JPEG кодируется по запросу веб-консоли или MCP. Русская модель Tesseract взята из `tessdata_fast` 4.1.0. Лицензия модели лежит рядом с ней в `app/src/main/assets/tessdata`.
 

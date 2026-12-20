@@ -2,6 +2,15 @@ package dev.hram.subvox
 
 import kotlin.math.roundToInt
 
+internal class SubtitleGlyph(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+    val ink: Int,
+    val pixels: IntArray,
+)
+
 /**
  * Extracts subtitle glyphs with hysteresis thresholding:
  * bright cores seed components, then grow through connected pixels above the low threshold.
@@ -31,7 +40,7 @@ internal class SubtitleMask(
     private val seed = BooleanArray(brightness.size)
     private val visited = BooleanArray(brightness.size)
     private val component = IntArray(brightness.size)
-    private val output = IntArray(brightness.size)
+    private var cachedPieces: List<Piece>? = null
     private val settings = profile.mask
     private val maxGlyph = (frameHeight * settings.maxGlyphRatio).toInt()
         .coerceIn(settings.maxGlyphMin, settings.maxGlyphMax)
@@ -55,21 +64,17 @@ internal class SubtitleMask(
         }
     }
 
+    fun glyphs(): List<SubtitleGlyph> {
+        val pieces = keptPieces()
+        if (pieces.sumOf { it.size } < settings.minInkPixels) return emptyList()
+        return pieces.map { SubtitleGlyph(it.left, it.top, it.right, it.bottom, it.size, it.pixels) }
+    }
+
     fun build(): PixelFrame? {
-        val pieces = ArrayList<Piece>()
-        for (start in candidate.indices) {
-            if (seed[start] && !visited[start]) collect(start)?.let(pieces::add)
-        }
-        if (pieces.isEmpty()) return null
-        pieces.sortByDescending { it.size }
-        val kept = ArrayList<Piece>()
-        for (piece in pieces) {
-            if (kept.any { it.contains(piece) }) continue
-            kept.add(piece)
-        }
+        val kept = keptPieces()
         val ink = kept.sumOf { it.size }
         if (ink < settings.minInkPixels) return null
-        output.fill(-1)
+        val output = IntArray(brightness.size) { -1 }
         val range = (255 - settings.lowThreshold).coerceAtLeast(1).toDouble()
         for (piece in kept) {
             val solid = piece.bottom - piece.top + 1 <= settings.smallComponentHeight
@@ -82,7 +87,27 @@ internal class SubtitleMask(
                 output[index] = (0xff shl 24) or (gray shl 16) or (gray shl 8) or gray
             }
         }
-        return PixelFrame(width, height, output.copyOf())
+        return PixelFrame(width, height, output)
+    }
+
+    private fun keptPieces(): List<Piece> {
+        cachedPieces?.let { return it }
+        val pieces = ArrayList<Piece>()
+        for (start in candidate.indices) {
+            if (seed[start] && !visited[start]) collect(start)?.let(pieces::add)
+        }
+        if (pieces.isEmpty()) {
+            cachedPieces = emptyList()
+            return emptyList()
+        }
+        pieces.sortByDescending { it.size }
+        val kept = ArrayList<Piece>()
+        for (piece in pieces) {
+            if (kept.any { it.contains(piece) }) continue
+            kept.add(piece)
+        }
+        cachedPieces = kept
+        return kept
     }
 
     private fun collect(start: Int): Piece? {
