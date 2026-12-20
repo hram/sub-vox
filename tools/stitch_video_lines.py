@@ -31,6 +31,7 @@ class _Row:
     confidence: int
     y: int
     height: int
+    raw_text: str
 
 
 @dataclass
@@ -77,7 +78,9 @@ def _repair_speaker(text: str, names: list[str]) -> str:
     return text
 
 
-def stitch_lines(frames: list[dict], fps: float, min_confidence: int) -> list[dict]:
+def stitch_lines(
+    frames: list[dict], fps: float, min_confidence: int, *, preserve_ocr_text: bool = False,
+) -> list[dict]:
     tracks = []
     active = []
     gap = max(2, round(fps * 0.7))
@@ -94,7 +97,7 @@ def stitch_lines(frames: list[dict], fps: float, min_confidence: int) -> list[di
                 continue
             if text.isupper() and any(char.isdigit() for char in text) and not _SPEAKER.match(text):
                 continue
-            row = _Row(text, line["confidence"], line["y"], line["h"])
+            row = _Row(text, line["confidence"], line["y"], line["h"], line["text"])
             key = _key(text)
             matches = [
                 (max(_similarity(key, variant) for variant in track.counts), track)
@@ -151,9 +154,12 @@ def stitch_lines(frames: list[dict], fps: float, min_confidence: int) -> list[di
             index = next_line[index]
             combined.append(tracks[index])
         representatives = [item.representative() for item in combined]
-        texts = [row.text if track.objective else _repair_speaker(row.text, names) for row in representatives]
-        if track.objective and texts[-1].endswith(","):
-            texts[-1] = texts[-1][:-1] + "."
+        if preserve_ocr_text:
+            texts = [row.raw_text for row in representatives]
+        else:
+            texts = [row.text if track.objective else _repair_speaker(row.text, names) for row in representatives]
+            if track.objective and texts[-1].endswith(","):
+                texts[-1] = texts[-1][:-1] + "."
         seen = set().union(*(item.samples for item in combined))
         cues.append({
             "start_seconds": frames[min(seen)]["time"],

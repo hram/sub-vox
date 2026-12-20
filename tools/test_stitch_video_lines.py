@@ -43,13 +43,16 @@ class StitchVideoLinesTest(unittest.TestCase):
         self.assertEqual(len(cues), 2)
 
     def test_repairs_a_clipped_name_from_repeated_recognized_speaker_labels(self):
-        cues = stitch_lines(frames(
+        samples = frames(
             [row("Мэнди: Привет.", 632)],
             [row("Мэнди: Как дела?", 632)],
             [row("Мэнди: Ну что?", 632)],
             [row("энди: Ты врешь.", 632)],
-        ), 4, 55)
+        )
+        cues = stitch_lines(samples, 4, 55)
         self.assertEqual(cues[-1]["text"], "Мэнди: Ты врешь.")
+        raw_cues = stitch_lines(samples, 4, 55, preserve_ocr_text=True)
+        self.assertEqual(raw_cues[-1]["text"], "энди: Ты врешь.")
 
 
 if __name__ == "__main__":
